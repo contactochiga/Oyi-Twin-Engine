@@ -119,6 +119,34 @@ try {
   assert.notDeepEqual(before, after, 'the real runtime state must have actually changed — not just a response string');
   checks.push('11. Device command proof: "Turn on the living room light" resolves ROOM -> canonical device -> permitted capability -> real runtime command -> updated state, via the existing unmodified command pipeline');
 
+  // Evidence integrity: a missing or simulated reading is never physical confirmation.
+  const refs = ['fixture-a', 'fixture-b'];
+  const assets = refs.map(ref => ({ ref, label: ref, system: 'electrical' }));
+  const fixtureData = { listAssets: () => assets, getAsset: ref => assets.find(a => a.ref === ref) };
+  const states = new Map();
+  const fixtureRuntime = {
+    listStates: () => Array.from(states.values()),
+    getState: ref => states.get(ref),
+    execute: async ({assetRef}) => ({ok: assetRef === refs[0], message: assetRef === refs[0] ? 'Changed' : 'Rejected', timestamp: Date.now()}),
+  };
+  const fixtureScope = { scope: 'facility', isAllowed: () => true, canControl: () => true, denialMessage: () => 'Denied' };
+  const fixture = new TwinIntelligenceController(fixtureData, fixtureRuntime, scene1, () => 'Fixture reading');
+  const health = {kind:'show_problem', raw:'Any issues?', targetRefs:[]};
+  const unavailable = await fixture.handleIntent(health, fixtureScope, {});
+  assert.equal(unavailable.ok,false);
+  assert.match(unavailable.text,/cannot establish current health/);
+  states.set(refs[0],{ref:refs[0],status:'normal',source:'simulated',availableCommands:['turnOn'],state:{},updatedAt:Date.now()});
+  const incomplete = await fixture.handleIntent(health, fixtureScope, {});
+  assert.match(incomplete.text,/simulated, not physical telemetry/);
+  assert.equal(incomplete.data.unavailable,1);
+  states.set(refs[1],{ref:refs[1],status:'normal',source:'physical',availableCommands:['turnOn'],state:{},updatedAt:Date.now()});
+  const partial = await fixture.handleIntent({kind:'command',raw:'Turn on both',targetRefs:refs,command:'turnOn'},fixtureScope,{});
+  assert.equal(partial.ok,false);
+  assert.match(partial.text,/Only part of the request completed/);
+  assert.match(partial.text,/Simulation/);
+  assert.deepEqual(partial.data,{successful:1,requested:2});
+  checks.push('12. Evidence integrity: unavailable readings, simulation provenance and partial outcomes remain explicit');
+
   writeFileSync('artifacts/apartment-a-oyi-semantics-results.json', JSON.stringify({ passed: true, checks }, null, 2));
   console.log(checks.map((c) => 'PASS ' + c).join('\n'));
 } catch (error) {
