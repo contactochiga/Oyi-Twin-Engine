@@ -310,7 +310,12 @@ export class TwinIntelligenceController {
 
     if (troubled.length === 0) {
       const scopeNote = intent.system ? ` in the ${intent.system.replace("-", " ")} system` : "";
-      return { ok: true, text: `No current issues${scopeNote}. Everything is reading normal.`, context };
+      const visible = this.twinData.listAssets().filter(a => scopePolicy.isAllowed(a.ref) && (!intent.system || a.system === intent.system));
+      const available = visible.map(a => this.twinRuntime.getState(a.ref)).filter(s => s && s.source !== "offline" && s.status !== "offline");
+      const simulated = available.filter(s => s?.source === "simulated").length;
+      const missing = visible.length - available.length;
+      if (!available.length) return { ok: false, text: `No operational readings are available${scopeNote}. I cannot establish current health.`, context };
+      return { ok: true, text: `No warning or critical state in the available readings${scopeNote}.${simulated ? " Some readings are simulated, not physical telemetry." : ""}${missing ? ` ${missing} asset(s) lack available readings.` : ""}`, context, data: { available: available.length, unavailable: missing, simulated } };
     }
 
     const worst = troubled[0];
@@ -361,7 +366,7 @@ export class TwinIntelligenceController {
     }
 
     const results: string[] = [];
-    let anyOk = false;
+    let successful = 0;
     for (const ref of intent.targetRefs) {
       const state = this.twinRuntime.getState(ref);
       const asset = this.twinData.getAsset(ref);
@@ -375,13 +380,13 @@ export class TwinIntelligenceController {
         continue;
       }
       const result = await this.twinRuntime.execute({ assetRef: ref, command, args: intent.commandArgs, actor: scopePolicy.actor });
-      anyOk = anyOk || result.ok;
-      results.push(`${asset.label}: ${result.message}`);
+      if (result.ok) successful++;
+      results.push(`${asset.label}: ${state.source === "simulated" ? "Simulation — " : ""}${result.message}`);
     }
 
     this.scene.navigateToAsset(intent.targetRefs[0]);
     const nextContext = { ...context, lastAssetRef: intent.targetRefs[0] };
-    return { ok: anyOk, text: results.join(" "), context: nextContext };
+    return { ok: successful === intent.targetRefs.length, text: `${successful > 0 && successful < intent.targetRefs.length ? "Only part of the request completed. " : ""}${results.join(" ")}`, context: nextContext, data: { successful, requested: intent.targetRefs.length } };
   }
 
   /** Resolves and spatially reveals the service route feeding a target
